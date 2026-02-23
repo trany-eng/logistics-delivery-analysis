@@ -227,7 +227,7 @@ message(sprintf(
 ))
 
 
-# -- 4. PREDICTOR SELECTION (Section 3.3.2) ------------------------------------
+# -- 6. PREDICTOR SELECTION (Section 3.3.2) ------------------------------------
 # Define the modelling-ready variable set.
 # These 62 variables match Section 3.4 of the report.
 
@@ -596,6 +596,177 @@ ggsave(
 )
 
 message("All charts saved.")
+
+
+
+
+# -- 8a. DISTRIBUTION ANALYSIS & OUTLIER DETECTION (Section 4.1) ----------------
+# Examine distributions of key continuous predictors and detect outliers.
+# This addresses concerns about skewness, extreme values, and data quality.
+
+message("Analyzing distributions and outliers for key numeric predictors...")
+
+# Select 3 most important numeric predictors for analysis
+key_numeric_vars <- c("detention_minutes", "actual_distance_miles", "actual_duration_hours")
+
+# 4a. DISTRIBUTION PLOTS -------------------------------------------------------
+# Create histograms with density overlay to visualize distributions
+
+distribution_plots <- lapply(key_numeric_vars, function(var) {
+  ggplot(analytical_dataset, aes(x = .data[[var]])) +
+    geom_histogram(aes(y = after_stat(density)), bins = 50, 
+                   fill = "#4A90A4", alpha = 0.7) +
+    geom_density(color = "#E07B54", linewidth = 1) +
+    labs(
+      title = paste("Distribution of", gsub("_", " ", str_to_title(var))),
+      x = gsub("_", " ", str_to_title(var)),
+      y = "Density"
+    ) +
+    theme_logistics()
+})
+
+# Combine into single panel
+combined_distributions <- wrap_plots(distribution_plots, ncol = 3)
+
+ggsave(
+  filename = file.path(OUTPUT_DIR, "distributions_key_variables.png"),
+  plot = combined_distributions,
+  width = 14, height = 4, dpi = 300
+)
+
+# 4b. OUTLIER DETECTION & SUMMARY ----------------------------------------------
+# Use boxplots and quantile analysis to identify extreme values
+
+cat("\n==============================================================\n")
+cat("DISTRIBUTION & OUTLIER ANALYSIS\n")
+cat("==============================================================\n\n")
+
+outlier_summary <- analytical_dataset %>%
+  select(all_of(key_numeric_vars)) %>%
+  pivot_longer(everything(), names_to = "variable", values_to = "value") %>%
+  group_by(variable) %>%
+  summarise(
+    mean = round(mean(value, na.rm = TRUE), 2),
+    median = round(median(value, na.rm = TRUE), 2),
+    sd = round(sd(value, na.rm = TRUE), 2),
+    min = round(min(value, na.rm = TRUE), 2),
+    q01 = round(quantile(value, 0.01, na.rm = TRUE), 2),
+    q99 = round(quantile(value, 0.99, na.rm = TRUE), 2),
+    max = round(max(value, na.rm = TRUE), 2),
+    skewness = round((mean - median) / sd, 2),  # simplified skewness measure
+    pct_zeros = round(100 * sum(value == 0, na.rm = TRUE) / n(), 1),
+    .groups = "drop"
+  )
+
+print(outlier_summary, width = Inf)
+
+cat("\n--- INTERPRETATION ---\n")
+cat("Skewness: > 0.5 indicates right-skew (long tail on right)\n")
+cat("Outliers: Values beyond Q01/Q99 may be extreme\n")
+cat("% Zeros: High percentage may indicate missing data coded as 0\n\n")
+
+# 4c. BOXPLOTS FOR OUTLIER VISUALIZATION --------------------------------------
+boxplot_plots <- lapply(key_numeric_vars, function(var) {
+  ggplot(analytical_dataset, aes(x = "", y = .data[[var]])) +
+    geom_boxplot(fill = "#4A90A4", alpha = 0.7, outlier.color = "#E07B54", 
+                 outlier.size = 0.5, width = 0.5) +
+    stat_summary(fun = mean, geom = "point", shape = 23, size = 3, 
+                 fill = "white", color = "black") +
+    labs(
+      title = paste("Boxplot:", gsub("_", " ", str_to_title(var))),
+      y = gsub("_", " ", str_to_title(var)),
+      x = NULL,
+      caption = "Diamond = mean, Line = median, Dots = outliers"
+    ) +
+    theme_logistics() +
+    theme(axis.text.x = element_blank(), axis.ticks.x = element_blank())
+})
+
+combined_boxplots <- wrap_plots(boxplot_plots, ncol = 3)
+
+ggsave(
+  filename = file.path(OUTPUT_DIR, "boxplots_outliers.png"),
+  plot = combined_boxplots,
+  width = 14, height = 4, dpi = 300
+)
+
+# 4d. OUTLIER TREATMENT DECISION -----------------------------------------------
+cat("--- OUTLIER TREATMENT DECISION ---\n")
+cat("Based on domain knowledge and visual inspection:\n\n")
+
+cat("1. detention_minutes:\n")
+cat("   - Extreme values (>99th percentile) are RETAINED\n")
+cat("   - Rationale: Long detention times are real operational issues,\n")
+cat("     not data errors. Critical for predicting delays.\n\n")
+
+cat("2. actual_distance_miles:\n")
+cat("   - Extreme values are RETAINED\n")
+cat("   - Rationale: Long-haul routes (>2000 miles) are legitimate business\n")
+cat("     operations. Distance is a key predictor.\n\n")
+
+cat("3. actual_duration_hours:\n")
+cat("   - Extreme values are RETAINED\n")
+cat("   - Rationale: Multi-day trips are normal for cross-country routes.\n")
+cat("     Duration correlates with distance and is operationally meaningful.\n\n")
+
+cat("TRANSFORMATION DECISION:\n")
+cat("- NO log-transform applied for Logistic Regression (handles non-linearity via logit)\n")
+cat("- NO winsorization/capping applied (preserves information for tree-based methods)\n")
+cat("- Standardization will be applied for KNN only (Section 5)\n")
+cat("==============================================================\n\n")
+
+message("Distribution analysis complete. Charts saved.")
+
+
+# -- 8b. CORRELATION ANALYSIS (Section 4.1) ------------------------------------
+# Check for multicollinearity among trip-level continuous predictors
+
+message("Checking correlations among key predictors...")
+
+# Select trip-level numeric predictors that may be correlated
+trip_numeric_vars <- c("actual_distance_miles", "actual_duration_hours", 
+                       "fuel_gallons_used", "idle_time_hours", "detention_minutes")
+
+correlation_matrix <- analytical_dataset %>%
+  select(all_of(trip_numeric_vars)) %>%
+  cor(use = "complete.obs") %>%
+  round(2)
+
+cat("\n==============================================================\n")
+cat("CORRELATION MATRIX: Trip-Level Numeric Predictors\n")
+cat("==============================================================\n")
+print(correlation_matrix)
+cat("\nHigh correlation (|r| > 0.7) may indicate multicollinearity.\n")
+cat("For Logistic Regression, this is acceptable as we prioritize\n")
+cat("interpretation over prediction. For tree-based methods, this is\n")
+cat("not a concern as they handle correlated predictors naturally.\n")
+cat("==============================================================\n\n")
+
+# Correlation heatmap (optional visualization)
+cor_data <- as.data.frame(as.table(correlation_matrix))
+colnames(cor_data) <- c("Var1", "Var2", "Correlation")
+
+cor_plot <- ggplot(cor_data, aes(x = Var1, y = Var2, fill = Correlation)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = sprintf("%.2f", Correlation)), size = 3) +
+  scale_fill_gradient2(low = "#E07B54", mid = "white", high = "#4A90A4",
+                       midpoint = 0, limits = c(-1, 1)) +
+  labs(
+    title = "Correlation Heatmap: Trip-Level Numeric Predictors",
+    x = NULL, y = NULL
+  ) +
+  theme_logistics() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+ggsave(
+  filename = file.path(OUTPUT_DIR, "correlation_heatmap.png"),
+  plot = cor_plot,
+  width = 8, height = 6, dpi = 300
+)
+
+message("Correlation analysis complete.")
+
+
 
 
 # -- 9. DESCRIPTIVE SUMMARY TABLE ----------------------------------------------
